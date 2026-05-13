@@ -6,8 +6,8 @@ const axios = require('axios');
 const alertMonitor = require('./alertMonitorService'); // ✅ Import alert monitor
 
 // ── Binance Config ──
-const BINANCE_REST_BASE = 'https://api.binance.com/api/v3';
-const BINANCE_WS_BASE = 'wss://stream.binance.com:9443/stream?streams=';
+const BINANCE_REST_BASE = 'https://api.binance.vision/api/v3';
+const BINANCE_WS_BASE = 'wss://stream.binance.vision:9443/stream?streams=';
 
 let CRYPTO_SYMBOLS_LIST = [];
 let FOREX_SYMBOLS_LIST = [];
@@ -49,6 +49,7 @@ class MarketDataService extends EventEmitter {
         this.binanceError = null; // Track Binance specific errors
         this.binanceToFrontend = {};
         this.frontendToBinance = {};
+        this.isBinanceBlocked = false; // Flag to trigger fallback to Twelve Data
 
         // Forex Polling State
         this.forexInterval = null;
@@ -423,7 +424,12 @@ class MarketDataService extends EventEmitter {
             }
         } catch (err) {
             this.binanceError = `Binance Blocked: ${err.message}`;
-            console.error('⚠️ Binance Snapshot Error:', err.message);
+            if (err.response && err.response.status === 451) {
+                console.error('⚠️ Binance Snapshot Error (451): IP Blocked. Falling back to Twelve Data for Crypto.');
+                this.isBinanceBlocked = true;
+            } else {
+                console.error('⚠️ Binance Snapshot Error:', err.message);
+            }
         }
     }
 
@@ -455,6 +461,10 @@ class MarketDataService extends EventEmitter {
 
         this.binanceWs.on('error', (err) => {
             console.error('⚠️ Binance WS Error:', err.message);
+            if (err.message && err.message.includes('451')) {
+                this.isBinanceBlocked = true;
+                console.warn('⚠️ Binance WS blocked (451). Will use Twelve Data for Crypto.');
+            }
         });
 
         this.binanceWs.on('close', () => {
@@ -534,23 +544,36 @@ class MarketDataService extends EventEmitter {
     // ══════════════════════════════════════════════════════
 
     async _fetchForexData() {
-        const symbols = FOREX_SYMBOLS_LIST.join(',');
+        // If Binance is blocked, include crypto symbols in Twelve Data fetch
+        let symbolsToFetch = [...FOREX_SYMBOLS_LIST];
+        if (this.isBinanceBlocked) {
+            symbolsToFetch = [...symbolsToFetch, ...CRYPTO_SYMBOLS_LIST];
+        }
+
+        if (symbolsToFetch.length === 0) return;
+        
+        const symbols = symbolsToFetch.join(',');
         try {
             const url = `${TWELVE_BASE}/quote?symbol=${symbols}&apikey=${TWELVE_DATA_KEY}`;
             const response = await axios.get(url);
             const data = response.data;
 
-            for (const [sym, val] of Object.entries(data)) {
+            // Handle single symbol return vs multi
+            const entries = symbolsToFetch.length === 1 ? { [symbolsToFetch[0]]: data } : data;
+
+            for (const [sym, val] of Object.entries(entries)) {
                 if (!val || (!val.price && !val.close)) continue;
 
-                const symbolKey = `FOREX:${sym}`;
-                const meta = SYMBOL_META[sym] || { name: sym, category: 'forex' };
+                const isCrypto = CRYPTO_SYMBOLS_LIST.includes(sym);
+                const prefix = isCrypto ? 'CRYPTO' : 'FOREX';
+                const symbolKey = `${prefix}:${sym}`;
+                const meta = SYMBOL_META[sym] || { name: sym, category: isCrypto ? 'crypto' : 'forex' };
 
                 this.prices[symbolKey] = {
                     symbol: symbolKey,
                     name: meta.name,
                     category: meta.category,
-                    type: 'FOREX',
+                    type: prefix,
                     ltp: parseFloat(val.close || val.price || 0),
                     bid: parseFloat(val.bid || val.close || 0),
                     ask: parseFloat(val.ask || val.close || 0),
