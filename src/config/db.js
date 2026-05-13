@@ -2,9 +2,10 @@ const mysql = require('mysql2/promise');
 require('dotenv').config();
 
 const dbConfig = {
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'traderdb',
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  port:process.env.DB_PORT,
   waitForConnections: true,
   connectionLimit: 10,
   connectTimeout: 30000,
@@ -15,8 +16,8 @@ const dbConfig = {
 if (process.env.DB_SOCKET_PATH) {
   dbConfig.socketPath = process.env.DB_SOCKET_PATH;
 } else {
-  dbConfig.host = process.env.DB_HOST || 'localhost';
-  dbConfig.port = parseInt(process.env.DB_PORT || '3306');
+  dbConfig.host = process.env.DB_HOST;
+  dbConfig.port = parseInt(process.env.DB_PORT );
 }
 
 const pool = mysql.createPool(dbConfig);
