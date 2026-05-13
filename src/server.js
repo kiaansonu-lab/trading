@@ -167,10 +167,10 @@ runMigrations()
         // Initialize Market Data (Real Data Only - No Mock Fallback)
         try {
             const db = require('./config/db');
-            const [users] = await db.execute('SELECT user_id FROM user_kite_sessions LIMIT 1');
+            const [users] = await db.execute('SELECT id FROM user_kite_sessions LIMIT 1');
             if (users.length > 0) {
                 try {
-                    await marketDataService.init(users[0].user_id);
+                    await marketDataService.init(users[0].id);
                 } catch (tickerErr) {
                     console.log('❌ Market data initialization failed. Only real API data will be shown.');
                 }
