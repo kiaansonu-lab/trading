@@ -171,20 +171,17 @@ runMigrations()
         try {
             const db = require('./config/db');
             const [users] = await db.execute('SELECT id FROM user_kite_sessions LIMIT 1');
-            if (users.length > 0) {
-                try {
-                    await marketDataService.init(users[0].id);
-                } catch (tickerErr) {
-                    console.log('❌ Market data initialization failed. Only real API data will be shown.');
-                }
-            } else {
-                console.log('⚠️  No Kite sessions found. Waiting for real market data from API.');
+            const userId = users.length > 0 ? users[0].id : null;
+            try {
+                await marketDataService.init(userId);
+            } catch (tickerErr) {
+                console.log('❌ Market data initialization failed. Only real API data will be shown.');
             }
         } catch (err) {
             console.log('⚠️  Market initialization error. Only real data will be shown:', err.message);
         }
 
-        // Start Crypto + Forex feeds (Twelve Data) — independent of Kite
+        // Start Crypto + Forex feeds (FastForex) — independent of Kite
         try {
             marketDataService.startCryptoForex();
         } catch (cfErr) {
@@ -196,6 +193,6 @@ runMigrations()
         process.exit(1);
     });
 
-// Trigger nodemon restart
+// Trigger nodemon restart - Robust Non-Blocking Margin Service active
 
 module.exports = { app, io };

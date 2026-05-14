@@ -15,9 +15,8 @@ let FOREX_SYMBOLS_LIST = [];
 
 let SYMBOL_META = {};
 
-// ── Twelve Data Config (Forex Only) ──
-const TWELVE_DATA_KEY = process.env.TWELVE_DATA_API_KEY || 'demo';
-const TWELVE_BASE = 'https://api.twelvedata.com';
+// ── FastForex Integration ──
+const fastForexService = require('./fastforex.service');
 
 /**
  * Optimized MarketDataService
@@ -156,9 +155,13 @@ class MarketDataService extends EventEmitter {
     // ══════════════════════════════════════════════════════
 
     async init(userId) {
-        if (this.ticker || this.isConnecting) return;
+        if (this.isConnecting) return;
         this.isConnecting = true;
         try {
+            if (this.ticker) {
+                try { this.ticker.disconnect(); } catch(e) {}
+                this.ticker = null;
+            }
             // Check if Zerodha is configured
             if (!process.env.KITE_API_KEY) {
                 console.warn('⚠️ KITE_API_KEY not configured - Zerodha disabled');
@@ -167,17 +170,20 @@ class MarketDataService extends EventEmitter {
             }
 
             const repo = require('../repositories/KiteRepository');
+            const kiteService = require('../utils/kiteService');
             const userSession = await repo.getSessionByUserId(userId);
+            const activeToken = kiteService.accessToken || (userSession ? userSession.access_token : null);
 
-            if (!userSession || !userSession.access_token) {
+            if (!activeToken) {
                 console.warn('⚠️ No valid Zerodha session found for user - using mock engine');
                 this.isConnecting = false;
                 return;
             }
 
+            console.log(`🔌 Initializing KiteTicker with token: ${activeToken.substring(0, 6)}...`);
             this.ticker = new KiteTicker({
                 api_key: process.env.KITE_API_KEY,
-                access_token: userSession.access_token
+                access_token: activeToken
             });
 
             this.ticker.autoReconnect(false); // Disable auto-reconnect initially
@@ -186,7 +192,7 @@ class MarketDataService extends EventEmitter {
 
             this.ticker.on('connect', () => {
                 console.log('✅ Zerodha Ticker Connected');
-                this.resubscribe();
+                if (!this.ticker) return;
 
                 // Always subscribe NSE Indices (hardcoded Zerodha tokens)
                 const INDEX_TOKENS = [
@@ -194,16 +200,24 @@ class MarketDataService extends EventEmitter {
                     { token: 260105, symbol: 'NSE:NIFTY BANK' },
                     { token: 257801, symbol: 'NSE:NIFTY FIN SERVICE' },
                 ];
-                const indexTokenNums = INDEX_TOKENS.map(i => i.token);
                 INDEX_TOKENS.forEach(i => {
                     const sToken = String(i.token);
                     if (!this.instrumentMap[sToken]) this.instrumentMap[sToken] = new Set();
                     this.instrumentMap[sToken].add(i.symbol);
                     this.subscribedTokens.add(sToken);
                 });
-                this.ticker.subscribe(indexTokenNums);
-                this.ticker.setMode(this.ticker.modeFull, indexTokenNums);
-                console.log('📊 Subscribed to NSE Indices: NIFTY 50, BANK NIFTY, FINNIFTY');
+
+                // Resubscribe all tracked tokens safely
+                const tokenNums = Array.from(this.subscribedTokens).map(t => parseInt(t, 10)).filter(t => !isNaN(t));
+                if (tokenNums.length > 0 && this.ticker) {
+                    try {
+                        this.ticker.subscribe(tokenNums);
+                        this.ticker.setMode(this.ticker.modeFull, tokenNums);
+                        console.log(`📊 Subscribed to ${tokenNums.length} tokens including NSE Indices`);
+                    } catch (subErr) {
+                        console.error('⚠️ Subscribe error on connect:', subErr.message);
+                    }
+                }
             });
 
             this.ticker.on('ticks', (ticks) => {
@@ -219,8 +233,8 @@ class MarketDataService extends EventEmitter {
                     console.error('❌ Zerodha 403 Forbidden - Access token expired or invalid');
                     console.log('💡 Solution: Need to login again at Zerodha');
                     errorOccurred = true;
-                    this.ticker = null;
                     try { this.ticker?.disconnect(); } catch(e) {}
+                    this.ticker = null;
                     return;
                 }
 
@@ -376,7 +390,7 @@ class MarketDataService extends EventEmitter {
     async startCryptoForex() {
         if (this.isBinanceActive) return;
         this.isBinanceActive = true;
-        console.log('🌐 Starting Optimized Binance (Crypto) + Twelve Data (Forex) feeds');
+        console.log('🌐 Starting Optimized Binance (Crypto) + FastForex feeds');
 
         // 1. Snapshot via REST for initial LTP and 24h stats
         await this._fetchInitialBinanceData();
@@ -384,11 +398,8 @@ class MarketDataService extends EventEmitter {
         // 2. Connect WebSocket for Real-time LTP/Bid/Ask
         this._connectBinanceWs();
 
-        // 3. Start External Data loop (Forex + Crypto Fallback)
-        if (!this.forexInterval) {
-            this.forexInterval = setInterval(() => this._fetchExternalData(), 15000);
-            this._fetchExternalData();
-        }
+        // 3. Start FastForex Integration Service
+        fastForexService.start();
     }
 
     async _fetchInitialBinanceData() {
@@ -547,47 +558,7 @@ class MarketDataService extends EventEmitter {
     // ══════════════════════════════════════════════════════
 
     async _fetchExternalData() {
-        const forexSymbols = FOREX_SYMBOLS_LIST;
-        const cryptoFallback = this.isBinanceBlocked ? CRYPTO_SYMBOLS_LIST : [];
-        const allSymbols = [...forexSymbols, ...cryptoFallback].join(',');
-        
-        if (!allSymbols) return;
-
-        try {
-            const url = `${TWELVE_BASE}/quote?symbol=${allSymbols}&apikey=${TWELVE_DATA_KEY}`;
-            const response = await axios.get(url);
-            const data = response.data;
-
-            // Handle both single and multiple symbol responses
-            const items = allSymbols.includes(',') ? Object.entries(data) : [[allSymbols, data]];
-
-            for (const [sym, val] of items) {
-                if (!val || (!val.price && !val.close)) continue;
-
-                const isCrypto = CRYPTO_SYMBOLS_LIST.includes(sym);
-                const symbolKey = isCrypto ? `CRYPTO:${sym}` : `FOREX:${sym}`;
-                const meta = SYMBOL_META[sym] || { name: sym, category: isCrypto ? 'crypto' : 'forex' };
-
-                this.prices[symbolKey] = {
-                    ...this.prices[symbolKey],
-                    symbol: symbolKey,
-                    name: meta.name,
-                    category: meta.category,
-                    type: isCrypto ? 'CRYPTO' : 'FOREX',
-                    ltp: parseFloat(val.close || val.price || 0),
-                    bid: parseFloat(val.bid || val.close || val.price || 0),
-                    ask: parseFloat(val.ask || val.close || val.price || 0),
-                    change: parseFloat(val.change || 0),
-                    chg_pct: val.percent_change || '0.00',
-                    direction: parseFloat(val.change) >= 0 ? 'up' : 'down'
-                };
-                this.dirtySymbols.add(symbolKey);
-            }
-        } catch (err) {
-            if (!err.message?.includes('429')) {
-                console.warn('⚠️ Twelve Data error:', err.message);
-            }
-        }
+        // Obsolete: Handled by FastForexService
     }
 
     // ══════════════════════════════════════════════════════
@@ -625,11 +596,8 @@ class MarketDataService extends EventEmitter {
             this.binanceWs.close();
             this.binanceWs = null;
         }
-        if (this.forexInterval) {
-            clearInterval(this.forexInterval);
-            this.forexInterval = null;
-        }
-        console.log('🛑 Stopped Binance + Forex Integration');
+        fastForexService.stop();
+        console.log('🛑 Stopped Binance + FastForex Integration');
     }
 
     shutdown() {

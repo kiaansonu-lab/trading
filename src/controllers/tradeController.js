@@ -771,7 +771,10 @@ const placeOrder = async (req, res) => {
             marginConfig = {
                 exposureType: exposureTypeUsed,
                 INTRADAY: 0,
-                HOLDING: 0
+                HOLDING: 0,
+                intradayExposure: parseFloat(clientConfig?.mcxIntradayMargin || 500),
+                holdingExposure: parseFloat(clientConfig?.mcxHoldingMargin || 100),
+                LOT: lotSize
             };
 
             console.log(`[placeOrder] ⚠️  Using fallback margin: ₹${marginRequired.toFixed(2)} (${exposureTypeUsed})`);
@@ -1225,13 +1228,18 @@ const placeOrder = async (req, res) => {
             console.log(`[placeOrder] 🏦 NSE/NFO Margin: ${finalTurnover} / ${leverage} = ${newMarginRequired}`);
         } else {
             // Default/MCX: Use MarginService (supports Per Lot Basis)
-            newMarginRequired = MarginService.calculateRequiredMargin({
-                qty: qtyInput,
-                price: executionPrice,
-                marginConfig,
-                tradeType,
-                lotSize: lotSizeAtEntry
-            });
+            try {
+                newMarginRequired = MarginService.calculateRequiredMargin({
+                    qty: qtyInput,
+                    price: executionPrice,
+                    marginConfig,
+                    tradeType,
+                    lotSize: lotSizeAtEntry
+                });
+            } catch (innerMarginErr) {
+                console.warn(`[placeOrder] Inner MarginService error, falling back to Tier 1 marginRequired: ${innerMarginErr.message}`);
+                newMarginRequired = parseFloat(marginRequired) || ((executionPrice * qtyInput * lotSizeAtEntry) / 500);
+            }
             // Back-calculate leverage for logging
             leverageUsed = finalTurnover / (newMarginRequired || 1);
             console.log(`[placeOrder] 🪙 MCX/Other Margin: ${newMarginRequired} (approx leverage: ${leverageUsed.toFixed(1)}x)`);

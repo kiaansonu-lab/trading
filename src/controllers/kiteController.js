@@ -125,6 +125,10 @@ class KiteController {
             // Detect redirect: use request origin or fallback to localhost for local dev
             const redirectURL = `${FRONTEND_URL}/kite-dashboard`;
 
+            // Immediately re-initialize real-time market data socket feeds
+            const marketDataService = require('../services/MarketDataService');
+            marketDataService.init(userId).catch(() => {});
+
             res.send(`
                 <html><body style="background:#1a1a2e;color:#fff;text-align:center;padding:50px;font-family:sans-serif;">
                     <h1 style="color:#2ecc71">Kite Connected!</h1>
@@ -277,6 +281,10 @@ class KiteController {
                 } catch (syncErr) {
                 }
             });
+
+            // Immediately re-initialize real-time market data socket feeds
+            const marketDataService = require('../services/MarketDataService');
+            marketDataService.init(userId).catch(() => {});
 
             res.json({ success: true, message: 'Access token set successfully', user: profile?.user_name || null });
         } catch (err) {

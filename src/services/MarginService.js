@@ -117,7 +117,13 @@ class MarginService {
       const marginPerLot = marginConfig[marginField] || 0;
 
       if (marginPerLot <= 0) {
-        throw new Error(`${marginField} margin not configured for this symbol`);
+        console.warn(`[MarginService] ${marginField} margin per lot is unconfigured, falling back to turnover exposure calculation`);
+        const exposureField = tradeType === 'HOLDING' ? 'holdingExposure' : 'intradayExposure';
+        const exposure = marginConfig[exposureField] || (tradeType === 'HOLDING' ? 100 : 500);
+        const turnover = priceNum * qtyNum * (lotSize || 1);
+        const requiredMargin = turnover / exposure;
+        console.log(`[MarginService] ✅ PER_LOT_BASIS Fallback (${tradeType}): turnover ₹${turnover.toFixed(2)} / ${exposure} = ₹${requiredMargin.toFixed(2)}`);
+        return requiredMargin;
       }
 
       const requiredMargin = qtyNum * marginPerLot;
@@ -129,11 +135,7 @@ class MarginService {
     // TYPE 2: PER_TURNOVER_BASIS (Exposure-based calculation)
     if (exposureType === 'PER_TURNOVER_BASIS') {
       const exposureField = tradeType === 'HOLDING' ? 'holdingExposure' : 'intradayExposure';
-      const exposure = marginConfig[exposureField] || 0;
-
-      if (exposure <= 0) {
-        throw new Error(`${exposureField} not configured for this symbol`);
-      }
+      const exposure = marginConfig[exposureField] || (tradeType === 'HOLDING' ? 100 : 500);
 
       // 🎯 FIXED: For PER_TURNOVER_BASIS, turnover = price × qty × lotSize
       // lotSize is critical for MCX (e.g. Crude Oil lot is 100)
