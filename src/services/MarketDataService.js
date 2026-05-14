@@ -47,6 +47,7 @@ class MarketDataService extends EventEmitter {
         this.isBinanceActive = false;
         this.binanceReconnectAttempts = 0;
         this.binanceError = null; // Track Binance specific errors
+        this.isBinanceBlocked = false; // Persistent block flag
         this.binanceToFrontend = {};
         this.frontendToBinance = {};
 
@@ -383,10 +384,10 @@ class MarketDataService extends EventEmitter {
         // 2. Connect WebSocket for Real-time LTP/Bid/Ask
         this._connectBinanceWs();
 
-        // 3. Start Forex loop
+        // 3. Start External Data loop (Forex + Crypto Fallback)
         if (!this.forexInterval) {
-            this.forexInterval = setInterval(() => this._fetchForexData(), 15000);
-            this._fetchForexData();
+            this.forexInterval = setInterval(() => this._fetchExternalData(), 15000);
+            this._fetchExternalData();
         }
     }
 
@@ -443,6 +444,7 @@ class MarketDataService extends EventEmitter {
         this.binanceWs.on('open', () => {
             console.log('⚡ Binance WebSocket Connected');
             this.binanceReconnectAttempts = 0;
+            this.isBinanceBlocked = false; // Reset if successful
         });
 
         this.binanceWs.on('message', (data) => {
@@ -454,17 +456,28 @@ class MarketDataService extends EventEmitter {
         });
 
         this.binanceWs.on('error', (err) => {
-            console.error('⚠️ Binance WS Error:', err.message);
+            const errMsg = err.message || String(err);
+            console.error('⚠️ Binance WS Error:', errMsg);
+
+            // Detect 451 (Unavailable For Legal Reasons) - Persistent block
+            if (errMsg.includes('451')) {
+                console.error('🚫 Binance is blocked in this region (Error 451). Switching to Twelve Data fallback for Crypto.');
+                this.isBinanceBlocked = true;
+                this.isBinanceActive = false; // Stop trying
+                this.binanceWs.close();
+            }
         });
 
         this.binanceWs.on('close', () => {
-            if (this.isBinanceActive) {
+            if (this.isBinanceActive && !this.isBinanceBlocked) {
                 const delay = Math.min(1000 * Math.pow(2, this.binanceReconnectAttempts), 30000);
                 console.log(`🔄 Binance WS closed. Reconnecting in ${delay / 1000}s...`);
                 setTimeout(() => {
                     this.binanceReconnectAttempts++;
                     this._connectBinanceWs();
                 }, delay);
+            } else if (this.isBinanceBlocked) {
+                console.log('ℹ️ Binance WS closed due to regional block. Reconnection disabled.');
             }
         });
     }
@@ -533,27 +546,37 @@ class MarketDataService extends EventEmitter {
     //   FOREX INTEGRATION
     // ══════════════════════════════════════════════════════
 
-    async _fetchForexData() {
-        const symbols = FOREX_SYMBOLS_LIST.join(',');
+    async _fetchExternalData() {
+        const forexSymbols = FOREX_SYMBOLS_LIST;
+        const cryptoFallback = this.isBinanceBlocked ? CRYPTO_SYMBOLS_LIST : [];
+        const allSymbols = [...forexSymbols, ...cryptoFallback].join(',');
+        
+        if (!allSymbols) return;
+
         try {
-            const url = `${TWELVE_BASE}/quote?symbol=${symbols}&apikey=${TWELVE_DATA_KEY}`;
+            const url = `${TWELVE_BASE}/quote?symbol=${allSymbols}&apikey=${TWELVE_DATA_KEY}`;
             const response = await axios.get(url);
             const data = response.data;
 
-            for (const [sym, val] of Object.entries(data)) {
+            // Handle both single and multiple symbol responses
+            const items = allSymbols.includes(',') ? Object.entries(data) : [[allSymbols, data]];
+
+            for (const [sym, val] of items) {
                 if (!val || (!val.price && !val.close)) continue;
 
-                const symbolKey = `FOREX:${sym}`;
-                const meta = SYMBOL_META[sym] || { name: sym, category: 'forex' };
+                const isCrypto = CRYPTO_SYMBOLS_LIST.includes(sym);
+                const symbolKey = isCrypto ? `CRYPTO:${sym}` : `FOREX:${sym}`;
+                const meta = SYMBOL_META[sym] || { name: sym, category: isCrypto ? 'crypto' : 'forex' };
 
                 this.prices[symbolKey] = {
+                    ...this.prices[symbolKey],
                     symbol: symbolKey,
                     name: meta.name,
                     category: meta.category,
-                    type: 'FOREX',
+                    type: isCrypto ? 'CRYPTO' : 'FOREX',
                     ltp: parseFloat(val.close || val.price || 0),
-                    bid: parseFloat(val.bid || val.close || 0),
-                    ask: parseFloat(val.ask || val.close || 0),
+                    bid: parseFloat(val.bid || val.close || val.price || 0),
+                    ask: parseFloat(val.ask || val.close || val.price || 0),
                     change: parseFloat(val.change || 0),
                     chg_pct: val.percent_change || '0.00',
                     direction: parseFloat(val.change) >= 0 ? 'up' : 'down'
@@ -562,7 +585,7 @@ class MarketDataService extends EventEmitter {
             }
         } catch (err) {
             if (!err.message?.includes('429')) {
-                console.warn('⚠️ Twelve Data Forex error:', err.message);
+                console.warn('⚠️ Twelve Data error:', err.message);
             }
         }
     }

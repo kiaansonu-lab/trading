@@ -109,6 +109,10 @@ app.get('/', (req, res) => {
     res.send('Traders API is running...');
 });
 
+app.get('/health', (req, res) => {
+    res.status(200).send('OK');
+});
+
 // ── Socket Logic handled in SocketManager.js ──
 // NOTE: Internal socket event listeners (join, subscribe_market) are 
 // managed in src/websocket/SocketManager.js to allow modular integration 
@@ -136,15 +140,14 @@ async function syncKiteInstrumentsOnStartup() {
 // Run DB migrations first, then start server
 runMigrations()
     .then(async () => {
-        // Initialize Redis Cache (safe: fails gracefully if unavailable)
-        await initializeCache();
-
-        // Sync Kite instruments (if authenticated)
-        await syncKiteInstrumentsOnStartup();
-
-        server.listen(PORT, () => {
-            console.log(`🚀 Server running on port ${PORT}`);
+        // Start server immediately so Railway health checks pass
+        server.listen(PORT, '0.0.0.0', () => {
+            console.log(`🚀 Server running on port ${PORT} (0.0.0.0)`);
         });
+
+        // Run background initializations without blocking server startup
+        initializeCache().catch(e => console.error('[Cache] Init failed:', e.message));
+        syncKiteInstrumentsOnStartup().catch(e => console.error('[Sync] Init failed:', e.message));
 
         // Initialize Paper Trading Engine after DB is ready (if applicable)
         paperTradingEngine.start();

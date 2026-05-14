@@ -16,19 +16,25 @@ let isRedisConnected = false;
  */
 const initializeCache = async () => {
     try {
-        redisClient = redis.createClient({
-            host: process.env.REDIS_HOST || 'localhost',
-            port: process.env.REDIS_PORT || 6379,
-            socket: {
-                reconnectStrategy: (retries) => {
-                    if (retries > 3) {
-                        console.warn('[Cache] Redis reconnection failed, continuing without cache');
-                        return new Error('Redis max retries exceeded');
+        const redisUrl = process.env.REDIS_URL || null;
+        
+        const clientOptions = redisUrl 
+            ? { url: redisUrl }
+            : {
+                socket: {
+                    host: process.env.REDIS_HOST || 'localhost',
+                    port: parseInt(process.env.REDIS_PORT || '6379'),
+                    reconnectStrategy: (retries) => {
+                        if (retries > 3) {
+                            console.warn('[Cache] Redis reconnection failed, continuing without cache');
+                            return new Error('Redis max retries exceeded');
+                        }
+                        return retries * 100;
                     }
-                    return retries * 100;
                 }
-            }
-        });
+            };
+
+        redisClient = redis.createClient(clientOptions);
 
         redisClient.on('error', (err) => {
             console.warn('[Cache] ⚠️ Redis error:', err.message);
